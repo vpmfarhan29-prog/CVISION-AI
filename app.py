@@ -4,6 +4,7 @@ import pandas as pd
 import os
 import re
 
+from csv_parser import extract_csv_candidates
 from database import (
     create_tables,
     save_candidate,
@@ -16,8 +17,8 @@ from nlp_engine import analyse_resume
 from matcher import match_candidate
 
 st.set_page_config(
-    page_title="TalentAI - Resume Shortlisting",
-    page_icon="🎯",
+    page_title="CVISION AI - Resume Shortlisting",
+    page_icon="",
     layout="wide"
 )
 
@@ -27,7 +28,7 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 create_tables()
 
-st.title("🎯 TalentAI")
+st.title("CVISION AI")
 
 st.subheader("AI-Powered Resume Shortlisting System")
 
@@ -38,7 +39,7 @@ and semantic similarity.
 """)
 # Sidebar Navigation
 
-st.sidebar.title("TalentAI Navigation")
+st.sidebar.title("CVISION AI Navigation")
 
 page = st.sidebar.radio(
     "Choose a page",
@@ -97,14 +98,14 @@ if page == "New Screening":
 
     uploaded_files = st.file_uploader(
         "Upload PDF or DOCX resumes",
-        type=["pdf", "docx"],
+        type=["pdf", "docx", "png", "jpg", "jpeg", "csv"],
         accept_multiple_files=True
     )
 
     st.caption("You can upload multiple resumes at once.")
         # Start AI Screening Button
 
-    if st.button("🚀 Start AI Screening", type="primary"):
+    if st.button("Start AI Screening", type="primary"):
 
         if not job_title.strip():
             st.error("Please enter a job title.")
@@ -122,6 +123,8 @@ if page == "New Screening":
                 if skill.strip()
             ]
 
+           
+
             results = []
 
             progress = st.progress(0)
@@ -130,195 +133,223 @@ if page == "New Screening":
             for index, uploaded_file in enumerate(uploaded_files):
 
                 try:
-                    status.write(
-                        f"Analysing {uploaded_file.name}..."
-                    )
+                    status.write(f"Analysing {uploaded_file.name}...")
 
-                    extracted = extract_resume(uploaded_file)
+                    # Check whether the uploaded file is CSV
+                    if uploaded_file.name.lower().endswith(".csv"):
 
-                    resume_text = extracted["cleaned_text"]
+                        csv_candidates = extract_csv_candidates(uploaded_file)
 
-                    if not resume_text:
-                        st.warning(
-                            f"No readable text found in {uploaded_file.name}"
+                    else:
+                        # Process a PDF, DOCX or image as one candidate
+                        extracted = extract_resume(uploaded_file)
+                        resume_text = extracted["cleaned_text"]
+
+                        if not resume_text:
+                            st.warning(
+                                f"No readable text found in {uploaded_file.name}"
+                            )
+                            progress.progress((index + 1) / len(uploaded_files))
+                            continue
+
+                        profile = analyse_resume(resume_text)
+
+                        csv_candidates = [{
+                            "name": os.path.splitext(uploaded_file.name)[0],
+                            "education": profile["education"],
+                            "skills": profile["skills"],
+                            "experience": profile["experience"],
+                            "resume_text": resume_text
+                        }]
+
+                    # Process every candidate separately
+                    for candidate_number, candidate in enumerate(csv_candidates, start=1):
+
+                        resume_text = candidate["resume_text"]
+
+                        if not resume_text:
+                            st.warning(
+                                f"Skipping {candidate['name']}: no readable resume text."
+                            )
+                            continue
+
+                        profile = {
+                            "skills": candidate["skills"],
+                            "education": candidate["education"],
+                            "experience": candidate["experience"]
+                        }
+
+                        candidate_filename = uploaded_file.name
+
+                        if uploaded_file.name.lower().endswith(".csv"):
+                            candidate_filename = (
+                                f"{uploaded_file.name} - Row {candidate_number}"
+                            )
+
+                        candidate_profile = {
+                            "name": candidate["name"],
+                            "filename": candidate_filename,
+                            "resume_text": resume_text,
+                            "skills": profile["skills"],
+                            "education": profile["education"],
+                            "experience": profile["experience"]
+                        }
+
+                        candidate_id = save_candidate(candidate_profile)
+
+                        match_result = match_candidate(
+                            resume_text,
+                            profile["skills"],
+                            profile["experience"],
+                            profile["education"],
+                            job_description,
+                            required_skills,
+                            required_experience,
+                            required_education
                         )
-                        continue
 
-                    profile = analyse_resume(resume_text)
+                        save_screening_result(
+                            candidate_id,
+                            job_title,
+                            match_result
+                        )
 
-                    candidate_profile = {
-                        "name": os.path.splitext(uploaded_file.name)[0],
-                        "filename": uploaded_file.name,
-                        "resume_text": resume_text,
-                        "skills": profile["skills"],
-                        "education": profile["education"],
-                        "experience": profile["experience"]
-                    }
+                        results.append({
+                            "Candidate": candidate_profile["name"],
+                            "Filename": candidate_filename,
+                            "Candidate ID": candidate_id,
+                            "Match Score": match_result["final_score"],
+                            "Skills Score": match_result["skill_score"],
+                            "Semantic Score": match_result["semantic_score"],
+                            "Experience Score": match_result["experience_score"],
+                            "Education Score": match_result["education_score"],
+                            "Matched Skills": ", ".join(match_result["matched_skills"]),
+                            "Missing Skills": ", ".join(match_result["missing_skills"]),
+                            "Experience": profile["experience"],
+                            "Education": profile["education"],
+                            "Resume Skills": ", ".join(profile["skills"])
+                        })
 
-                    candidate_id = save_candidate(candidate_profile)
-                                        # Calculate AI Match Score
-
-                    match_result = match_candidate(
-                        resume_text,
-                        profile["skills"],
-                        profile["experience"],
-                        profile["education"],
-                        job_description,
-                        required_skills,
-                        required_experience,
-                        required_education
-                    )
-
-                    # Save Screening Result in Database
-
-                    save_screening_result(
-                        candidate_id,
-                        job_title,
-                        match_result
-                    )
-                                        # Collect Candidate Results
-
-                    results.append({
-                        "Candidate": candidate_profile["name"],
-                        "Filename": uploaded_file.name,
-                        "Candidate ID": candidate_id,
-                        "Match Score": match_result["final_score"],
-                        "Skills Score": match_result["skill_score"],
-                        "Semantic Score": match_result["semantic_score"],
-                        "Experience Score": match_result["experience_score"],
-                        "Education Score": match_result["education_score"],
-                        "Matched Skills": ", ".join(match_result["matched_skills"]),
-                        "Missing Skills": ", ".join(match_result["missing_skills"]),
-                        "Experience": profile["experience"],
-                        "Education": profile["education"],
-                        "Resume Skills": ", ".join(profile["skills"])
-                    })
-
-                    st.write(
-                        f"Processed: {uploaded_file.name}"
-                    )
+                        st.write(f"Processed: {candidate_profile['name']}")
 
                 except Exception as error:
                     st.error(
                         f"Error processing {uploaded_file.name}: {error}"
                     )
 
-                progress.progress(
-                    (index + 1) / len(uploaded_files)
-                )
+                progress.progress((index + 1) / len(uploaded_files))
 
             status.empty()
 
             if results:
 
-                # Sort candidates by Match Score
                 results = sorted(
                     results,
                     key=lambda x: x["Match Score"],
                     reverse=True
                 )
 
-                # Store results in Streamlit session
                 st.session_state["screening_results"] = results
-
                 st.session_state["current_job"] = job_title
 
                 st.success("Resume screening completed!")
 
+
+
             else:
                 st.warning("No resumes could be processed successfully.")
 
-                    # Display Screening Results
+                # Display Screening Results
 
-    if "screening_results" in st.session_state:
+if "screening_results" in st.session_state:
 
-        results = st.session_state["screening_results"]
+    results = st.session_state["screening_results"]
 
-        st.divider()
+    st.divider()
 
-        st.header("🏆 Candidate Ranking")
+    st.header("🏆 Candidate Ranking")
 
-        st.write(
-            f"Job: {st.session_state['current_job']}"
-        )
+    st.write(
+        f"Job: {st.session_state['current_job']}"
+    )
 
-        dataframe = pd.DataFrame(results)
+    dataframe = pd.DataFrame(results)
 
-        display_columns = [
-            "Candidate",
-            "Match Score",
-            "Skills Score",
-            "Semantic Score",
-            "Experience Score",
-            "Education Score"
-        ]
+    display_columns = [
+        "Candidate",
+        "Match Score",
+        "Skills Score",
+        "Semantic Score",
+        "Experience Score",
+        "Education Score"
+    ]
 
-        st.dataframe(
-            dataframe[display_columns],
-            use_container_width=True,
-            hide_index=True
-        )
+    st.dataframe(
+        dataframe[display_columns],
+        use_container_width=True,
+        hide_index=True
+    )
 
-                # Detailed Candidate Information
+            # Detailed Candidate Information
 
-        st.subheader("Candidate Details")
+    st.subheader("Candidate Details")
 
-        for candidate in results:
+    for candidate in results:
 
-            with st.expander(
-                f"{candidate['Candidate']} - {candidate['Match Score']}% Match"
-            ):
+        with st.expander(
+            f"{candidate['Candidate']} - {candidate['Match Score']}% Match"
+        ):
 
-                st.write(
-                    f"**Experience:** {candidate['Experience']} years"
-                )
+            st.write(
+                f"**Experience:** {candidate['Experience']} years"
+            )
 
-                st.write(
-                    f"**Education:** {candidate['Education']}"
-                )
+            st.write(
+                f"**Education:** {candidate['Education']}"
+            )
 
-                st.write(
-                    f"**Skills:** {candidate['Resume Skills']}"
-                )
+            st.write(
+                f"**Skills:** {candidate['Resume Skills']}"
+            )
 
-                st.write(
-                    f"**Matched Skills:** {candidate['Matched Skills']}"
-                )
+            st.write(
+                f"**Matched Skills:** {candidate['Matched Skills']}"
+            )
 
-                st.write(
-                    f"**Missing Skills:** {candidate['Missing Skills']}"
-                )
+            st.write(
+                f"**Missing Skills:** {candidate['Missing Skills']}"
+            )
 
-                st.write("**Score Breakdown**")
+            st.write("**Score Breakdown**")
 
-                st.progress(
-                    min(candidate["Match Score"] / 100, 1.0)
-                )
+            st.progress(
+                min(candidate["Match Score"] / 100, 1.0)
+            )
 
-                st.write(
-                    f"Final Match Score: {candidate['Match Score']}%"
-                )
-         # Download Screening Results
+            st.write(
+                f"Final Match Score: {candidate['Match Score']}%"
+            )
+        # Download Screening Results
 
-        st.divider()
+    st.divider()
 
-        st.subheader("Download Results")
+    st.subheader("Download Results")
 
-        csv_data = dataframe.to_csv(index=False).encode("utf-8")
+    csv_data = dataframe.to_csv(index=False).encode("utf-8")
 
-        st.download_button(
-            label="📥 Download Screening Results (CSV)",
-            data=csv_data,
-            file_name="talentai_screening_results.csv",
-            mime="text/csv"
-        )
+    st.download_button(
+        label="📥 Download Screening Results (CSV)",
+        data=csv_data,
+        file_name="talentai_screening_results.csv",
+        mime="text/csv"
+    )
 
-        # Dashboard Page
+    # Dashboard Page
 
 
 elif page == "Dashboard":
 
-    st.header("📊 TalentAI Dashboard")
+    st.header("CVISION AI Dashboard")
     st.write("Overview of AI-powered resume screening results.")
 
     # Get data from SQLite database
@@ -329,7 +360,7 @@ elif page == "Dashboard":
         st.info(
             "No screening records found. "
             "Go to New Screening and upload resumes."
-        )
+    )
 
     else:
 
@@ -469,7 +500,7 @@ elif page == "Dashboard":
             mime="text/csv"
         )
 
-        # About Page
+# About Page
 
 elif page == "About":
 

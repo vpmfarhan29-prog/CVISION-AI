@@ -7,3 +7,6 @@ pdfplumber
 python-docx
 pandas
 numpy
+Pillow
+pytesseract
+openpyxl
